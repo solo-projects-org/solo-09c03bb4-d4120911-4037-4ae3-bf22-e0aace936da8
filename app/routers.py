@@ -5,7 +5,7 @@ from fastapi import APIRouter, Depends, Header
 
 from .database import get_db, init_db
 from .errors import AppError
-from .schemas import BatchSubmitRequest, CheckRequest, ConfirmRequest
+from .schemas import BatchSubmitRequest, CheckRequest, ConfirmRequest, WithdrawRequest
 from . import services
 
 router = APIRouter(prefix="/api/v1")
@@ -70,7 +70,73 @@ def list_entries(conn: sqlite3.Connection = Depends(get_db)):
     return {"entries": services.list_entries(conn)}
 
 
+@router.get("/entries/{entry_ref}", tags=["核对与入仓"])
+def get_entry(entry_ref: str, conn: sqlite3.Connection = Depends(get_db)):
+    """按入仓号（ENT-...）或数字 entry_id 查询入仓单；已撤回则返回归档原单与退回映射。"""
+    return services.get_entry(conn, entry_ref)
+
+
+# ----------------------------------------------------------- 撤回
+
+def _simulate_header(x_simulate_write_failure: str) -> bool:
+    return x_simulate_write_failure in ("1", "true", "TRUE")
+
+
+@router.post("/entries/{entry_ref}/withdraw", tags=["撤回"], status_code=200)
+def withdraw_entry_by_ref(
+    entry_ref: str,
+    payload: WithdrawRequest,
+    x_simulate_write_failure: str = Header(default="", alias="X-Simulate-Write-Failure"),
+    conn: sqlite3.Connection = Depends(get_db),
+):
+    """按入仓号撤回整组：为每个入仓来源批指定目标批号与班次，原子退回暂存。
+
+    路径 entry_ref 接受业务入仓号（ENT-XXXXXXXXXXXX）或数字 entry_id。
+    同一入仓号按原映射重传返回原退回结果（replayed=true）；更换映射返回 409。
+    """
+    return services.withdraw_entry(
+        conn, entry_ref, payload,
+        simulate_write_failure=_simulate_header(x_simulate_write_failure),
+    )
+
+
+@router.post("/entries/withdraw", tags=["撤回"], status_code=200)
+def withdraw_entry_by_body(
+    payload: WithdrawRequest,
+    x_simulate_write_failure: str = Header(default="", alias="X-Simulate-Write-Failure"),
+    conn: sqlite3.Connection = Depends(get_db),
+):
+    """body 形式的撤回入口：请求体中携带 entry_no/entry_id 与 mappings。"""
+    if not payload.entry_ref:
+        raise AppError(
+            422, "ENTRY_REF_REQUIRED",
+            "请求体必须包含 entry_no（或 entry_id）以指定撤回的入仓单",
+        )
+    return services.withdraw_entry(
+        conn, payload.entry_ref, payload,
+        simulate_write_failure=_simulate_header(x_simulate_write_failure),
+    )
+
+
+@router.post("/withdrawals", tags=["撤回"], status_code=200)
+def create_withdrawal(
+    payload: WithdrawRequest,
+    x_simulate_write_failure: str = Header(default="", alias="X-Simulate-Write-Failure"),
+    conn: sqlite3.Connection = Depends(get_db),
+):
+    """撤回资源入口别名：body 中携带 entry_no/entry_id 与 mappings，等价于 /entries/withdraw。"""
+    if not payload.entry_ref:
+        raise AppError(
+            422, "ENTRY_REF_REQUIRED",
+            "请求体必须包含 entry_no（或 entry_id）以指定撤回的入仓单",
+        )
+    return services.withdraw_entry(
+        conn, payload.entry_ref, payload,
+        simulate_write_failure=_simulate_header(x_simulate_write_failure),
+    )
+
+
 @router.get("/handovers/{handover_no}", tags=["下游查询"])
 def query_handover(handover_no: str, conn: sqlite3.Connection = Depends(get_db)):
-    """下游按交接号查已入仓的收发单及来源批次。"""
+    """下游按交接号查当前有效已入仓的收发单及来源批次；已撤回单据不返回。"""
     return services.query_handover(conn, handover_no)
