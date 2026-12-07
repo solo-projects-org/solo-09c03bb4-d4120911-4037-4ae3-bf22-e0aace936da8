@@ -1,0 +1,15 @@
+services:
+  warehouse-api:
+    build: .
+    image: intermodal-warehouse-api:1.0.0
+    container_name: warehouse-api
+    ports:
+      - "8000:8000"
+    environment:
+      DB_PATH: /data/warehouse.db
+    volumes:
+      - warehouse-data:/data
+    restart: unless-stopped
+
+volumes:
+  warehouse-data:
